@@ -92,6 +92,17 @@
       position: relative;
     }
 
+    /* [추가] 다음 블록 미리보기 캔버스 */
+    #nextCanvas {
+      display: block;
+      margin: 0 auto;
+      background: #0f172a;
+      border-radius: 4px;
+    }
+
+    /* [추가] 최고 점수 강조 색 */
+    #highScoreDisplay { color: #facc15; }
+
     /* 조작 안내 */
     .controls {
       font-size: 12px;
@@ -115,6 +126,16 @@
 
   <!-- 사이드 패널 -->
   <div class="side-panel">
+    <!-- [추가] 다음 블록 미리보기 -->
+    <div class="panel-box">
+      <h3>다음 블록</h3>
+      <canvas id="nextCanvas" width="120" height="90"></canvas>
+    </div>
+    <!-- [추가] 최고 점수 -->
+    <div class="panel-box">
+      <h3>최고 점수</h3>
+      <div class="value" id="highScoreDisplay">0</div>
+    </div>
     <div class="panel-box">
       <h3>점수</h3>
       <div class="value" id="scoreDisplay">0</div>
@@ -132,6 +153,8 @@
       ← → 이동<br>
       ↑ 회전<br>
       ↓ 빠르게<br>
+      Space 하드 드롭<br>
+      P 일시정지<br>
     </div>
   </div>
 
@@ -196,6 +219,15 @@ let gameOver     = false;
 let lastTime     = 0;
 let dropInterval = 1000;        // ms — 자동 하강 간격 (레벨에 따라 줄어듦)
 
+// ===== [추가 기능] 상태 변수 =====
+let nextPiece = null;           // [추가] 다음에 나올 블록 (미리보기용)
+let paused    = false;          // [추가] 일시정지 여부
+let highScore = loadHighScore();// [추가] 최고 점수 (브라우저에 저장된 값)
+
+// [추가] 미리보기 캔버스
+const nextCanvas = document.getElementById('nextCanvas');
+const nextCtx    = nextCanvas.getContext('2d');
+
 // ============================================================
 //  ■ 단일 블록 그리기 헬퍼 — 이미 완성되어 있습니다
 //    x, y: 보드 기준 칸 좌표
@@ -248,18 +280,106 @@ function initBoard() {
 //    const type = PIECE_TYPES[ Math.floor(Math.random() * PIECE_TYPES.length) ];
 //    중앙 x = Math.floor((COLS - shape[0].length) / 2)
 // ============================================================
-function createPiece() {
+// [추가] 랜덤 블록 객체 하나를 만들어 반환 (할당은 하지 않음)
+function randomPiece() {
   // 7종 블록 중 하나를 랜덤으로 선택
   const type  = PIECE_TYPES[Math.floor(Math.random() * PIECE_TYPES.length)];
   const shape = SHAPES[type];
 
-  currentPiece = {
+  return {
     shape: shape,                                     // 블록 모양 (2D 배열)
     color: COLORS[type],                              // 블록 색상
     x: Math.floor((COLS - shape[0].length) / 2),      // 가로 중앙 위치
     y: 0                                              // 맨 위에서 시작
   };
+}
+
+function createPiece() {
+  // [변경] 미리보기에 있던 블록을 현재 블록으로 가져오고,
+  //        다음 블록은 새로 뽑아서 미리보기에 표시
+  currentPiece = nextPiece || randomPiece();   // 첫 시작이면 새로 뽑음
+  nextPiece    = randomPiece();
+  drawNext();                                  // 미리보기 갱신
   return currentPiece;
+}
+
+// ============================================================
+//  [추가 기능 1] drawNext(): 다음 블록 미리보기 그리기
+// ============================================================
+function drawNext() {
+  const S = 20;                                // 미리보기 한 칸 크기(px)
+  nextCtx.fillStyle = '#0f172a';
+  nextCtx.fillRect(0, 0, nextCanvas.width, nextCanvas.height);
+  if (!nextPiece) return;
+
+  const { shape, color } = nextPiece;
+  // 블록이 캔버스 가운데 오도록 시작 위치 계산
+  const offX = (nextCanvas.width  - shape[0].length * S) / 2;
+  const offY = (nextCanvas.height - shape.length    * S) / 2;
+
+  for (let row = 0; row < shape.length; row++) {
+    for (let col = 0; col < shape[row].length; col++) {
+      if (!shape[row][col]) continue;
+      nextCtx.fillStyle = color;
+      nextCtx.fillRect(offX + col * S, offY + row * S, S - 1, S - 1);
+      nextCtx.fillStyle = 'rgba(255,255,255,0.2)';   // 윗면 하이라이트
+      nextCtx.fillRect(offX + col * S, offY + row * S, S - 1, 3);
+    }
+  }
+}
+
+// ============================================================
+//  [추가 기능 2] getGhostY(): 고스트 블록(착지 예상 위치)의 y 좌표
+//  현재 블록을 충돌 직전까지 내렸을 때의 y 를 계산
+// ============================================================
+function getGhostY() {
+  let dy = 0;
+  while (!isCollision(currentPiece, 0, dy + 1)) dy++;
+  return currentPiece.y + dy;
+}
+
+// ============================================================
+//  [추가 기능 3] hardDrop(): 스페이스바로 바닥까지 즉시 낙하
+//  떨어진 칸 수 × 2 점을 보너스로 줌
+// ============================================================
+function hardDrop() {
+  let dropped = 0;
+  while (!isCollision(currentPiece, 0, 1)) {
+    currentPiece.y += 1;
+    dropped++;
+  }
+  score += dropped * 2;                        // 하드 드롭 보너스 점수
+  lockAndSpawn();                              // 바로 고정 → 줄 제거 → 새 블록
+  updateUI();
+}
+
+// ============================================================
+//  [추가 기능 4] togglePause(): P 키로 일시정지 / 재개
+// ============================================================
+function togglePause() {
+  paused = !paused;
+  if (!paused) lastTime = 0;                   // 재개 시 하강 타이머 다시 시작
+  draw();
+}
+
+// ============================================================
+//  [추가 기능 5] 최고 점수 불러오기 / 저장하기 (localStorage)
+//  브라우저를 껐다 켜도 기록이 남음. 저장소를 못 쓰는 환경이면 0 으로 시작
+// ============================================================
+function loadHighScore() {
+  try {
+    return Number(localStorage.getItem('tetrisHighScore')) || 0;
+  } catch (err) {
+    return 0;
+  }
+}
+
+function saveHighScore() {
+  try {
+    localStorage.setItem('tetrisHighScore', String(highScore));
+  } catch (err) {
+    // 저장 실패 시 무시 (게임 진행에는 영향 없음)
+  }
 }
 
 // ============================================================
@@ -453,6 +573,19 @@ function draw() {
     }
   }
 
+  // [추가 기능 2] 고스트 블록: 착지할 위치를 반투명하게 표시
+  if (currentPiece && !gameOver) {
+    const ghostY = getGhostY();
+    ctx.globalAlpha = 0.25;                     // 투명도 25%
+    const { shape, color, x } = currentPiece;
+    for (let row = 0; row < shape.length; row++) {
+      for (let col = 0; col < shape[row].length; col++) {
+        if (shape[row][col]) drawBlock(x + col, ghostY + row, color);
+      }
+    }
+    ctx.globalAlpha = 1.0;                      // 투명도 원래대로
+  }
+
   // ③ 현재 떨어지는 블록 그리기
   if (currentPiece) {
     const { shape, color, x, y } = currentPiece;
@@ -461,6 +594,19 @@ function draw() {
         if (shape[row][col]) drawBlock(x + col, y + row, color);
       }
     }
+  }
+
+  // [추가 기능 4] 일시정지 중이면 화면을 어둡게 하고 PAUSED 표시
+  if (paused) {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#f1f5f9';
+    ctx.font = 'bold 28px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('PAUSED', canvas.width / 2, canvas.height / 2);
+    ctx.font = '14px Consolas, monospace';
+    ctx.fillText('P 키로 계속하기', canvas.width / 2, canvas.height / 2 + 30);
+    ctx.textAlign = 'left';
   }
 }
 
@@ -479,6 +625,13 @@ function draw() {
 document.addEventListener('keydown', (e) => {
   if (gameOver) return;
   if (!currentPiece) return;
+
+  // [추가 기능 4] P 키: 일시정지 / 재개 (일시정지 중에도 동작)
+  if (e.key === 'p' || e.key === 'P' || e.key === 'ㅔ') {
+    togglePause();
+    return;
+  }
+  if (paused) return;                           // 일시정지 중엔 다른 키 무시
 
   switch (e.key) {
     case 'ArrowLeft':
@@ -510,10 +663,15 @@ document.addEventListener('keydown', (e) => {
       break;
     }
 
+    case ' ':
+      // [추가 기능 3] 스페이스바: 하드 드롭
+      hardDrop();
+      break;
+
     default:
-      return;                                   // 방향키가 아니면 무시
+      return;                                   // 방향키·스페이스가 아니면 무시
   }
-  e.preventDefault();                           // 방향키로 페이지가 스크롤되지 않게 막음
+  e.preventDefault();                           // 방향키·스페이스로 페이지가 스크롤되지 않게 막음
 
   draw();  // 이동 후 바로 화면 갱신
 });
@@ -539,6 +697,12 @@ document.addEventListener('keydown', (e) => {
 // ============================================================
 function gameLoop(timestamp) {
   if (gameOver) return;
+
+  // [추가 기능 4] 일시정지 중이면 하강하지 않고 화면만 유지
+  if (paused) {
+    requestAnimationFrame(gameLoop);
+    return;
+  }
 
   // 첫 프레임에서는 기준 시간만 잡아둠
   if (!lastTime) lastTime = timestamp;
@@ -566,6 +730,13 @@ function updateUI() {
   document.getElementById('scoreDisplay').textContent = score;
   document.getElementById('levelDisplay').textContent = level;
   document.getElementById('linesDisplay').textContent = linesCleared;
+
+  // [추가 기능 5] 최고 점수 갱신 및 저장
+  if (score > highScore) {
+    highScore = score;
+    saveHighScore();
+  }
+  document.getElementById('highScoreDisplay').textContent = highScore;
 }
 
 // ============================================================
@@ -579,6 +750,8 @@ function startGame() {
   gameOver     = false;
   dropInterval = 1000;
   lastTime     = 0;
+  paused       = false;     // [추가] 일시정지 해제
+  nextPiece    = null;      // [추가] 미리보기 블록 초기화
 
   createPiece();
   updateUI();
